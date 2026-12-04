@@ -13,10 +13,10 @@
 //! - [`extract_tokens`] / [`extract_usage`] parse the runtime's usage event
 //!   into the shared [`TokenUsage`];
 //! - parameters lower onto `SessionConfig`: `model`, `reasoning_effort`
-//!   and the system prompt (a system-message APPEND — the runtime always
-//!   carries its own instructions). `temperature` and the other
-//!   OpenAI-style sampling knobs have NO runtime surface for a session and
-//!   are ignored;
+//!   and the system prompt (a system-message REPLACE — the runtime's own
+//!   Copilot prompt/guardrails must not compete with the embedding
+//!   harness). `temperature` and the other OpenAI-style sampling knobs have
+//!   NO runtime surface for a session and are ignored;
 //! - the whole harness is tool-native: declared tools become runtime tools
 //!   and the model's tool calls arrive as native structured events, mapped
 //!   to [`NativeToolCall`] like every other family.

@@ -433,15 +433,24 @@ pub(crate) async fn start_turn(
 /// Mapping:
 /// - `model` → `SessionConfig::model` (the runtime validates the id);
 /// - `reasoning_effort` → the runtime's native reasoning knob;
-/// - system prompt → a system-message APPEND (`mode: "append"`): the
-///   runtime always carries its own instructions, so the harness prompt
-///   must be ADDED to them, never replace them;
+/// - system prompt → a system-message REPLACE (`mode: "replace"`): the
+///   runtime's built-in prompt describes GitHub Copilot's own harness
+///   (identity, built-in tool roster, permission/safety rules), which
+///   contradicts the embedding harness. Appending the harness prompt to it
+///   makes the model obey the runtime's rules — e.g. claiming it lacks
+///   permission to read a file even though the harness allows it. Replace
+///   mode makes the harness prompt the ONLY system message (and, in
+///   `ClientMode::Empty`, the SDK already strips the runtime environment
+///   context, so nothing of the Copilot harness leaks through);
 /// - declared tools → handler-less runtime [`Tool`] declarations
 ///   (declaration-only: the runtime surfaces tool requests as events; the
 ///   harness executes them — nothing runs inside the runtime). Names are
 ///   sanitized to the runtime's `/^[a-zA-Z0-9_-]+$/` and the sanitized →
 ///   original mapping is returned so tool calls can be translated back to
-///   the harness registry names;
+///   the harness registry names. Every declaration sets
+///   `skip_permission: true`: the embedding harness owns access control,
+///   and without the flag the runtime's unanswered permission request
+///   denies the call;
 /// - `temperature` and the other OpenAI-style sampling knobs have no
 ///   runtime surface for a session — they are ignored (documented on the
 ///   family, like providers that lack a knob).
@@ -466,7 +475,7 @@ pub(crate) fn build_session_config(
     if let Some(sys) = system.filter(|s| !s.is_empty()) {
         config = config.with_system_message(
             SystemMessageConfig::new()
-                .with_mode("append")
+                .with_mode("replace")
                 .with_content(sys.to_string()),
         );
     }
@@ -516,7 +525,16 @@ pub(crate) fn build_session_config(
             // calls route to the harness registry.
             let mut t = Tool::new(sanitized)
                 .with_description(tool.function.description.clone().unwrap_or_default())
-                .with_overrides_built_in_tool(true);
+                .with_overrides_built_in_tool(true)
+                // The runtime's permission layer is NOT the authority here:
+                // the embedding harness owns access control (and executes
+                // every call itself). Without `skip_permission`, the runtime
+                // asks for approval on custom-tool calls; this wrapper
+                // installs no permission handler, so there is no response
+                // path and the runtime denies the call — the model then
+                // reports "no permission" even though the harness would
+                // allow it. The flag tells the runtime to skip the prompt.
+                .with_skip_permission(true);
             if let Some(schema) = &tool.function.parameters {
                 t = t.with_parameters(schema.clone());
             }
@@ -772,6 +790,27 @@ mod tests {
     }
 
     #[test]
+    fn harness_system_prompt_replaces_the_copilot_prompt() {
+        use super::super::super::params::Parameters;
+        // `append` leaves the runtime's Copilot identity/tool/permission
+        // instructions in place and only adds the harness prompt, so the
+        // model follows the runtime's rules (e.g. refusing file access the
+        // harness allows). The harness prompt must REPLACE them.
+        let params = Parameters::default();
+        let plan = build_session_config(&params, Some("harness system"));
+        let message = plan
+            .config
+            .system_message
+            .expect("a supplied system prompt is configured");
+        assert_eq!(message.mode.as_deref(), Some("replace"));
+        assert_eq!(message.content.as_deref(), Some("harness system"));
+
+        // No system prompt: leave the runtime default untouched.
+        let plan = build_session_config(&params, None);
+        assert!(plan.config.system_message.is_none());
+    }
+
+    #[test]
     fn build_session_config_maps_tool_names_back() {
         use super::super::super::params::{Parameters, ToolCallMode, ToolDefinition, ToolFunction};
         let params = Parameters {
@@ -844,13 +883,15 @@ mod tests {
     }
 
     #[test]
-    fn declared_tools_override_built_ins_of_the_same_name() {
+    fn declared_tools_override_built_ins_and_skip_runtime_permissions() {
         use super::super::super::params::{Parameters, ToolCallMode, ToolDefinition, ToolFunction};
         // cosh declares tools whose names collide with the runtime's
         // built-ins (e.g. `web_fetch`). Without `overrides_built_in_tool`
         // the runtime's `session.options.update` REJECTS the whole
         // declaration list and every turn fails — the flag must be set on
-        // EVERY declaration, unconditionally.
+        // EVERY declaration, unconditionally. `skip_permission` is equally
+        // mandatory: the harness owns access control, and an unanswered
+        // runtime permission request would deny the call.
         let params = Parameters {
             tool_call_mode: ToolCallMode::Native,
             tools: Some(vec![
@@ -866,6 +907,11 @@ mod tests {
             assert!(
                 tool.overrides_built_in_tool,
                 "{} must declare the override flag or the runtime rejects the turn",
+                tool.name
+            );
+            assert!(
+                tool.skip_permission,
+                "{} must skip the runtime permission prompt: the harness is the authority",
                 tool.name
             );
         }
