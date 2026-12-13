@@ -417,10 +417,16 @@ const PROVIDERS: &[(&str, ProviderConfig)] = &[
     ),
     (
         "vercel",
+        // The documented coding-agent surface
+        // (`https://vercel.com/docs/ai-gateway/coding-agents`). It passes
+        // straight through to the `/v1` handlers, so auth, routing, billing
+        // and errors are the same as the bare surface, but Vercel recommends
+        // it for agent traffic and shared harness behaviour lands there.
+        // Its `/models` list also drops models an agent cannot use.
         ProviderConfig::cloud(
             "vercel",
             Family::OpenAICompatible,
-            "https://ai-gateway.vercel.sh/v1",
+            "https://ai-gateway.vercel.sh/coding-agent/v1",
             "meta-llama/Llama-3.1-8B-Instruct",
         ),
     ),
